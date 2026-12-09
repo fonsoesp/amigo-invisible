@@ -1,6 +1,7 @@
 import logging
 
 logger = logging.getLogger("amigo_invisible.outlook")
+SEND_USING_ACCOUNT_DISPID = 64209
 
 
 class OutlookError(Exception):
@@ -17,16 +18,15 @@ def log_failure(stage, exc, code=None):
 
 
 def set_sender(mail, account, address, pythoncom):
-    try:
-        mail.SendUsingAccount = account
-    except (AttributeError, pythoncom.com_error):
-        # SendUsingAccount is an object reference in Outlook's COM interface.
-        dispatch = mail._oleobj_
-        property_id = dispatch.GetIDsOfNames(0, "SendUsingAccount")
-        dispatch.Invoke(property_id, 0, pythoncom.DISPATCH_PROPERTYPUTREF, False, account._oleobj_)
+    # pywin32 can accept attribute assignment without setting this COM property.
+    mail._oleobj_.Invoke(
+        SEND_USING_ACCOUNT_DISPID, 0, pythoncom.DISPATCH_PROPERTYPUTREF, False, account
+    )
     selected = mail.SendUsingAccount
-    if selected is None or str(selected.SmtpAddress).strip().casefold() != address:
-        raise OutlookError("Outlook no confirmó la cuenta remitente.")
+    if selected is None:
+        raise OutlookError("Outlook devolvió una cuenta remitente vacía.")
+    if str(selected.SmtpAddress).strip().casefold() != address:
+        raise OutlookError("Outlook devolvió una cuenta remitente distinta de la configurada.")
 
 
 def send_batch(account_address, subject, emails, accepted):
@@ -76,6 +76,8 @@ def send_batch(account_address, subject, emails, accepted):
                 logger.info("Outlook aceptó el mensaje: codigo=%s", code)
             except (pythoncom.com_error, AttributeError, OutlookError) as exc:
                 log_failure(stage, exc, code)
+                if isinstance(exc, OutlookError):
+                    logger.error("Selección de remitente rechazada: codigo=%s motivo=%s", code, exc)
             finally:
                 mail = None
     except (pythoncom.com_error, AttributeError, OutlookError) as exc:
