@@ -1,0 +1,33 @@
+:root { color-scheme: light; font-family: system-ui, sans-serif; color: #173c33; background: #f5f3ed; }
+* { box-sizing: border-box; }
+main { width: min(940px, calc(100% - 32px)); margin: 36px auto 60px; }
+header { background: #173c33; color: #fff; padding: clamp(24px, 5vw, 52px); border-radius: 22px; }
+header h1 { font-family: Georgia, serif; font-size: clamp(2.5rem, 8vw, 4.5rem); font-weight: normal; margin: 14px 0 0; }
+header p { margin: 6px 0 0; color: #d7e8d8; }
+.mode { display: inline-block; border: 1px solid #a6c5a9; border-radius: 20px; padding: 4px 12px; font-size: .88rem; }
+section { margin-top: 20px; background: #fff; border: 1px solid #deded1; border-radius: 16px; padding: clamp(16px, 3vw, 28px); }
+h2 { margin: 0 0 15px; }
+.person, .pair { display: grid; align-items: end; gap: 12px; margin-bottom: 12px; grid-template-columns: 1fr 1fr 1.4fr auto; }
+.pair { grid-template-columns: auto 1fr 1fr auto; }
+.pair strong { align-self: end; margin-bottom: 8px; }
+label { display: grid; gap: 4px; font-size: .9rem; font-weight: 600; min-width: 0; }
+.date { max-width: 240px; margin-top: 20px; }
+input, select, button { font: inherit; border-radius: 8px; min-height: 40px; }
+input, select { width: 100%; padding: 7px 9px; border: 1px solid #aab9ae; background: white; color: inherit; }
+button { background: #22624e; color: white; font-weight: 650; border: 1px solid transparent; padding: 7px 13px; cursor: pointer; }
+button.secondary { color: #173c33; background: #edf4eb; border-color: #cbdccc; }
+button:disabled { opacity: .65; cursor: wait; }
+:focus-visible { outline: 3px solid #b05d22; outline-offset: 3px; }
+.actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 16px; }
+#status:empty { display: none; }
+#status { background: #e6eee2; border-radius: 8px; padding: 12px; }
+.identifier { display: inline-block; padding: 3px 8px; border-radius: 6px; background: #ebeee8; }
+table { width: 100%; border-collapse: collapse; }
+td, th { text-align: left; padding: 7px; border-bottom: 1px solid #e3e7e1; }
+iframe { width: 100%; height: 480px; border: 1px solid #deded1; border-radius: 10px; }
+#mail-info { overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .person, .pair { grid-template-columns: 1fr 1fr; padding-bottom: 14px; border-bottom: 1px solid #deded1; }
+  .pair strong { grid-column: 1 / -1; justify-self: start; margin: 0; }
+  .person label:last-of-type { grid-column: 1 / -1; }
+}

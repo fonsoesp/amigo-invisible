@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Amigo invisible</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><span id="mode" class="mode">Cargando configuración…</span><h1>Amigo invisible</h1>
+    </header>
+    <form id="form">
+      <section id="participants">
+        <h2>Participantes</h2>
+        <div id="people"></div>
+        <div class="actions">
+          <button type="button" class="secondary" id="add">Añadir participante</button>
+          <button type="button" class="secondary" id="demo">Cargar ejemplo</button>
+          <button type="button" id="next">Continuar</button>
+        </div>
+      </section>
+      <section id="settings" hidden>
+        <h2>Parejas y entrega</h2>
+        <div id="pairs"></div>
+        <div class="actions"><button type="button" class="secondary" id="pair">Añadir pareja</button></div>
+        <label class="date">Fecha de entrega <input type="date" id="date" required></label>
+        <div class="actions">
+          <button type="button" class="secondary" id="back">Volver a participantes</button>
+          <button type="submit">Generar sorteo</button>
+        </div>
+      </section>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+    <div id="result" hidden>
+      <section>
+        <h2>Comprobación del reparto</h2>
+        <p id="audit"></p>
+        <table><thead><tr><th scope="col">Regala</th><th scope="col">Recibe</th></tr></thead><tbody id="assignments"></tbody></table>
+      </section>
+      <section>
+        <h2>Vista previa del correo</h2>
+        <p>Ejemplo con nombres ficticios y la fecha de entrega elegida.</p>
+        <p id="mail-info"></p>
+        <iframe id="email" title="Vista previa del correo" sandbox></iframe>
+        <div class="actions"><button type="button" id="send" hidden>Enviar correos</button></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
