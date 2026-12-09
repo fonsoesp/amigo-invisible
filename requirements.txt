@@ -1,0 +1,4 @@
+uvicorn>=0.30,<1
+starlette>=0.40,<2
+python-dotenv>=1.0,<2
+pywin32>=306; sys_platform == "win32"

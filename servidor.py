@@ -1,211 +1,190 @@
-import argparse
-import base64
 import json
-import os
-import subprocess
-import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import logging
+from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from threading import Lock
 
+from dotenv import dotenv_values
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.routing import Route
+
+from outlook import OutlookError, send_batch
 from sorteo import create_round
 
 ROOT = Path(__file__).resolve().parent
+logger = logging.getLogger("amigo_invisible")
 FILES = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 PREVIEW_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'"
+MAX_BODY = 256_000
 
 
-def submit_to_outlook(account, subject, emails):
-    script = (ROOT / "outlook.ps1").read_text(encoding="utf-8-sig")
-    command = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-    system_root = os.environ.get("SystemRoot", r"C:\Windows")
-    powershell = Path(system_root) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    payload = {
-        "account": account,
-        "subject": subject,
-        "emails": [{"code": code, "address": address, "html": html}
-                   for code, (address, html) in emails.items()],
-    }
-    result = subprocess.run(
-        [str(powershell), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", command],
-        input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-        check=False,
-    )
-    accepted = {line.strip().decode("ascii", errors="ignore") for line in result.stdout.splitlines()}
-    return emails.keys() & accepted, result.returncode
+@asynccontextmanager
+async def lifespan(app):
+    config = dotenv_values(ROOT / ".env", encoding="utf-8-sig", interpolate=False)
+    app.state.enabled = config.get("ENVIAR_CORREOS") == "1"
+    app.state.account = (config.get("OUTLOOK_CUENTA") or "").strip()
+    app.state.round = None
+    app.state.sending = False
 
-
-class AppServer(ThreadingHTTPServer):
-    def __init__(self, port, enabled):
-        super().__init__(("127.0.0.1", port), Handler)
-        self.host = f"127.0.0.1:{self.server_port}"
-        self.origin = f"http://{self.host}"
-        self.enabled = enabled
-        self.round = None
-        self.sending = False
-        self.lock = Lock()
-
-
-class Handler(BaseHTTPRequestHandler):
-    def setup(self):
-        super().setup()
-        self.connection.settimeout(30)
-
-    def log_message(self, format, *args):
-        pass
-
-    def reply(self, status, content, media_type, policy=None):
-        self.send_response(status)
-        self.send_header("Content-Type", f"{media_type}; charset=utf-8")
-        self.send_header("Content-Length", str(len(content)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        if policy:
-            self.send_header("Content-Security-Policy", policy)
-        self.end_headers()
-        self.wfile.write(content)
-
-    def json(self, status, value):
-        self.reply(status, json.dumps(value, ensure_ascii=False).encode(), "application/json")
-
-    def error(self, status, message):
-        self.json(status, {"error": message})
-
-    def check_host(self):
-        if self.headers.get("Host") == self.server.host:
-            return True
-        self.error(403, "Abre la dirección local indicada en la consola.")
-        return False
-
-    def do_GET(self):
-        if not self.check_host():
-            return
-        if self.path in FILES:
-            file, media = FILES[self.path]
-            try:
-                content = (ROOT / file).read_bytes()
-            except OSError:
-                self.error(500, "No se pudo abrir la aplicación.")
-                return
-            self.reply(200, content, media)
-            return
-        if self.path == "/api/config":
-            self.json(200, {"enabled": self.server.enabled})
-            return
-        draw = self.server.round
-        if draw and self.path == "/vista-previa/" + draw["id"]:
-            self.reply(200, draw["preview"].encode(), "text/html", PREVIEW_POLICY)
-            return
-        self.error(404, "Ruta desconocida.")
-
-    def do_POST(self):
-        if not self.check_host():
-            return
-        if self.path not in ("/api/draw", "/api/send"):
-            self.error(404, "Ruta desconocida.")
-            return
-        if (self.headers.get("Origin") != self.server.origin
-                or self.headers.get("Content-Type") != "application/json"):
-            self.error(403, "Solicitud rechazada.")
-            return
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            length = 0
-        if not 0 < length <= 256000:
-            self.error(400, "El tamaño de la solicitud no es válido.")
-            return
-        try:
-            data = json.loads(self.rfile.read(length))
-        except (ValueError, RecursionError):
-            self.error(400, "Solicitud JSON no válida.")
-            return
-        if not isinstance(data, dict):
-            self.error(400, "Solicitud JSON no válida.")
-            return
-
-        with self.server.lock:
-            if self.server.sending:
-                self.error(409, "Hay un envío en curso.")
-                return
-            try:
-                if self.path == "/api/draw":
-                    draw = create_round(data)
-                    self.server.round = draw
-                    self.json(200, {key: draw[key] for key in ("id", "audit", "valid", "subject", "demo")})
-                    return
-                if not self.server.enabled:
-                    self.error(403, "El envío está desactivado.")
-                    return
-                draw = self.server.round
-                if not draw or data.get("id") != draw["id"] or draw["demo"] or not draw["valid"]:
-                    self.error(409, "Genera un sorteo real en esta sesión.")
-                    return
-                account = os.environ.get("OUTLOOK_CUENTA", "").strip()
-                if not account:
-                    raise ValueError("Define OUTLOOK_CUENTA con el correo de tu cuenta de Outlook clásico.")
-            except ValueError as exc:
-                self.error(400, str(exc))
-                return
-            except OSError:
-                self.error(500, "No se pudo leer la plantilla de correo.")
-                return
-            self.server.sending = True
-
-        try:
-            emails = {code: email for code, email in draw["emails"].items()
-                      if code not in draw["sent"]}
-            if emails:
-                try:
-                    accepted, status = submit_to_outlook(account, draw["subject"], emails)
-                except (OSError, AttributeError):
-                    self.error(503, "No se pudo ejecutar la integración local con Outlook clásico.")
-                    return
-                draw["sent"].update(accepted)
-                if status and not accepted:
-                    messages = {
-                        2: "No se pudo abrir Outlook clásico. Comprueba que tienes un perfil configurado.",
-                        3: "Outlook clásico no encontró la cuenta indicada en OUTLOOK_CUENTA.",
-                    }
-                    self.error(503, messages.get(status, "Outlook clásico no confirmó ningún mensaje de este intento."))
-                    return
-            self.json(200, {
-                "sent": len(draw["sent"]),
-                "pending": [code for code in emails if code not in draw["sent"]],
-            })
-        finally:
-            with self.server.lock:
-                self.server.sending = False
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Aplicación local de Amigo invisible")
-    parser.add_argument("--abrir", action="store_true", help="Abrir el navegador al iniciar")
-    parser.add_argument("--puerto", type=int, default=os.environ.get("PORT", "8787"))
-    args = parser.parse_args()
-    enabled = os.environ.get("ENVIAR_CORREOS") == "1"
+    log_dir = ROOT / "logs"
+    log_dir.mkdir(exist_ok=True)
+    file_handler = RotatingFileHandler(log_dir / "amigo-invisible.log", maxBytes=1_000_000,
+                                       backupCount=3, encoding="utf-8")
+    console_handler = logging.StreamHandler()
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    level = (config.get("LOG_LEVEL") or "INFO").strip().upper()
+    logger.setLevel(level if level in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"} else "INFO")
+    logger.propagate = False
+    for handler in (file_handler, console_handler):
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+    logger.info("Servidor iniciado: modo=%s cuenta_configurada=%s",
+                "envío" if app.state.enabled else "prueba", bool(app.state.account))
+    if not (ROOT / ".env").exists():
+        logger.warning("Falta .env. Se utiliza el modo de prueba.")
+    if app.state.enabled and not app.state.account:
+        logger.warning("Falta OUTLOOK_CUENTA en .env.")
     try:
-        server = AppServer(args.puerto, enabled)
-    except (OSError, OverflowError) as exc:
-        parser.exit(1, f"No se pudo iniciar el servidor en el puerto {args.puerto}. {exc}\n")
-    with server:
-        mode = "activados" if enabled else "desactivados (modo de prueba)"
-        print(f"{server.origin} | Envíos {mode}", flush=True)
-        if args.abrir:
-            webbrowser.open(server.origin)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+        yield
+    finally:
+        logger.info("Servidor detenido")
+        for handler in (file_handler, console_handler):
+            logger.removeHandler(handler)
+            handler.close()
 
 
-if __name__ == "__main__":
-    main()
+def error(status, text):
+    return JSONResponse({"error": text}, status_code=status)
+
+
+async def controls(request, call_next):
+    host = request.headers.get("host", "")
+    hostname = request.url.hostname
+    if hostname not in {"127.0.0.1", "localhost"} or not host:
+        response = error(403, "Abre la aplicación desde la dirección local indicada en la consola.")
+    elif request.method == "POST" and (
+        request.headers.get("origin") != f"http://{host}"
+        or request.headers.get("content-type") != "application/json"
+    ):
+        logger.warning("Solicitud POST rechazada por origen o tipo de contenido")
+        response = error(403, "Solicitud rechazada.")
+    else:
+        response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+async def get_file(request):
+    name, media = FILES[request.url.path]
+    return FileResponse(ROOT / name, media_type=media)
+
+
+async def get_config(request):
+    return JSONResponse({"enabled": request.app.state.enabled})
+
+
+async def get_preview(request):
+    draw = request.app.state.round
+    if not draw or request.path_params["draw_id"] != draw["id"]:
+        return error(404, "La vista previa pertenece a otro sorteo.")
+    return HTMLResponse(draw["preview"], headers={"Content-Security-Policy": PREVIEW_POLICY})
+
+
+async def read_json(request):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_BODY:
+            raise ValueError("La solicitud supera el tamaño permitido.")
+        body.extend(chunk)
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        raise ValueError("Solicitud JSON no válida.") from None
+    if not isinstance(data, dict):
+        raise ValueError("Solicitud JSON no válida.")
+    return data
+
+
+async def draw_round(request):
+    state = request.app.state
+    try:
+        data = await read_json(request)
+        if state.sending:
+            return error(409, "Hay un envío en curso.")
+        draw = create_round(data)
+    except ValueError as exc:
+        logger.warning("Sorteo rechazado: %s", exc)
+        return error(400, str(exc))
+    except OSError:
+        logger.exception("No se pudo leer la plantilla")
+        return error(500, "No se pudo leer la plantilla de correo.")
+    state.round = draw
+    logger.info("Sorteo generado: id=%s participantes=%d parejas=%d ejemplo=%s válido=%s",
+                draw["id"], len(draw["audit"]), len(data["pairs"]), draw["demo"], draw["valid"])
+    return JSONResponse({key: draw[key] for key in ("id", "audit", "valid", "subject", "demo")})
+
+
+async def send_round(request):
+    state = request.app.state
+    if not state.enabled:
+        logger.info("Envío bloqueado: modo de prueba")
+        return error(403, "El envío está desactivado.")
+    try:
+        data = await read_json(request)
+    except ValueError as exc:
+        return error(400, str(exc))
+    if state.sending:
+        return error(409, "Hay un envío en curso.")
+    draw = state.round
+    if not draw or data.get("id") != draw["id"] or draw["demo"] or not draw["valid"]:
+        logger.warning("Envío rechazado: sorteo inexistente, obsoleto, ficticio o no válido")
+        return error(409, "Genera un sorteo real en esta sesión.")
+    if not state.account:
+        logger.warning("Envío rechazado: falta OUTLOOK_CUENTA en .env")
+        return error(400, "Define OUTLOOK_CUENTA en .env y reinicia Uvicorn.")
+
+    emails = {code: email for code, email in draw["emails"].items() if code not in draw["sent"]}
+    state.sending = True
+    logger.info("Inicio de envío: id=%s pendientes=%d", draw["id"], len(emails))
+    try:
+        if emails:
+            await run_in_threadpool(send_batch, state.account, draw["subject"], emails, draw["sent"])
+        pending = [code for code in emails if code not in draw["sent"]]
+        logger.log(logging.WARNING if pending else logging.INFO,
+                   "Fin de envío: id=%s aceptados=%d sin_confirmar=%d",
+                   draw["id"], len(draw["sent"]), len(pending))
+        return JSONResponse({"sent": len(draw["sent"]), "pending": pending})
+    except OutlookError as exc:
+        logger.warning("Envío interrumpido: id=%s motivo=%s", draw["id"], exc)
+        return error(503, str(exc))
+    finally:
+        state.sending = False
+
+
+async def http_error(request: Request, exc: HTTPException):
+    return error(exc.status_code, "Ruta desconocida." if exc.status_code == 404 else "Solicitud no permitida.")
+
+
+app = Starlette(
+    routes=[
+        *(Route(path, get_file) for path in FILES),
+        Route("/api/config", get_config),
+        Route("/vista-previa/{draw_id}", get_preview),
+        Route("/api/draw", draw_round, methods=["POST"]),
+        Route("/api/send", send_round, methods=["POST"]),
+    ],
+    lifespan=lifespan,
+    exception_handlers={HTTPException: http_error},
+)
+app.add_middleware(BaseHTTPMiddleware, dispatch=controls)
 
