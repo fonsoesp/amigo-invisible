@@ -1,10 +1,9 @@
 import argparse
+import base64
 import json
 import os
-import smtplib
-import ssl
+import subprocess
 import webbrowser
-from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
@@ -20,35 +19,27 @@ FILES = {
 PREVIEW_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'"
 
 
-def smtp_config():
-    host = os.environ.get("SMTP_HOST")
-    sender = os.environ.get("SMTP_FROM")
-    user = os.environ.get("SMTP_USER")
-    password = os.environ.get("SMTP_PASSWORD")
-    try:
-        port = int(os.environ.get("SMTP_PORT", "587"))
-    except ValueError:
-        port = 0
-    if not host or not sender or bool(user) != bool(password) or not 1 <= port <= 65535:
-        raise ValueError("Revisa la configuración SMTP antes de enviar.")
-    return host, port, sender, user, password
-
-
-def send_email(config, address, subject, html):
-    host, port, sender, user, password = config
-    message = EmailMessage()
-    message["From"] = sender
-    message["To"] = address
-    message["Subject"] = subject
-    message.set_content(html, subtype="html")
-    smtp = smtplib.SMTP(host, port, timeout=20)
-    try:
-        smtp.starttls(context=ssl.create_default_context())
-        if user:
-            smtp.login(user, password)
-        smtp.send_message(message, from_addr=sender, to_addrs=[address])
-    finally:
-        smtp.close()
+def submit_to_outlook(account, subject, emails):
+    script = (ROOT / "outlook.ps1").read_text(encoding="utf-8-sig")
+    command = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    powershell = Path(system_root) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    payload = {
+        "account": account,
+        "subject": subject,
+        "emails": [{"code": code, "address": address, "html": html}
+                   for code, (address, html) in emails.items()],
+    }
+    result = subprocess.run(
+        [str(powershell), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", command],
+        input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        check=False,
+    )
+    accepted = {line.strip().decode("ascii", errors="ignore") for line in result.stdout.splitlines()}
+    return emails.keys() & accepted, result.returncode
 
 
 class AppServer(ThreadingHTTPServer):
@@ -157,7 +148,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not draw or data.get("id") != draw["id"] or draw["demo"] or not draw["valid"]:
                     self.error(409, "Genera un sorteo real en esta sesión.")
                     return
-                config = smtp_config()
+                account = os.environ.get("OUTLOOK_CUENTA", "").strip()
+                if not account:
+                    raise ValueError("Define OUTLOOK_CUENTA con el correo de tu cuenta de Outlook clásico.")
             except ValueError as exc:
                 self.error(400, str(exc))
                 return
@@ -166,18 +159,27 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.server.sending = True
 
-        pending = []
         try:
-            for code, (address, html) in draw["emails"].items():
-                if code in draw["sent"]:
-                    continue
+            emails = {code: email for code, email in draw["emails"].items()
+                      if code not in draw["sent"]}
+            if emails:
                 try:
-                    send_email(config, address, draw["subject"], html)
-                except (OSError, ValueError):
-                    pending.append(code)
-                else:
-                    draw["sent"].add(code)
-            self.json(200, {"sent": len(draw["sent"]), "pending": pending})
+                    accepted, status = submit_to_outlook(account, draw["subject"], emails)
+                except (OSError, AttributeError):
+                    self.error(503, "No se pudo ejecutar la integración local con Outlook clásico.")
+                    return
+                draw["sent"].update(accepted)
+                if status and not accepted:
+                    messages = {
+                        2: "No se pudo abrir Outlook clásico. Comprueba que tienes un perfil configurado.",
+                        3: "Outlook clásico no encontró la cuenta indicada en OUTLOOK_CUENTA.",
+                    }
+                    self.error(503, messages.get(status, "Outlook clásico no confirmó ningún mensaje de este intento."))
+                    return
+            self.json(200, {
+                "sent": len(draw["sent"]),
+                "pending": [code for code in emails if code not in draw["sent"]],
+            })
         finally:
             with self.server.lock:
                 self.server.sending = False

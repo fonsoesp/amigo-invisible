@@ -180,12 +180,12 @@ send.onclick = async () => {
   busy = true;
   form.inert = true;
   send.disabled = true;
-  status.textContent = 'Enviando correos…';
+  status.textContent = 'Enviando mediante Outlook… Si aparece un aviso, revísalo en Outlook.';
   try {
     const { sent, pending } = await api('send', { id: result.id });
     status.textContent = pending.length
-      ? 'Confirmados: ' + sent + '. Sin confirmación: ' + pending.join(', ') + '. Consulta el registro de tu proveedor antes de reintentar.'
-      : 'El servidor SMTP aceptó los ' + sent + ' correos.';
+      ? 'Confirmados: ' + sent + '. Sin confirmación: ' + pending.join(', ') + '. Revisa la Bandeja de salida y Elementos enviados de Outlook antes de reintentar.'
+      : 'Outlook recibió los ' + sent + ' correos.';
     send.hidden = pending.length === 0;
     send.textContent = 'Reintentar pendientes';
   } catch (error) { status.textContent = error.message; }

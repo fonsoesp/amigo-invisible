@@ -1,6 +1,6 @@
 # Amigo invisible en Python
 
-La versión en Python conserva la misma interfaz. Usa la biblioteca estándar de Python 3.10 o posterior para el servidor, el sorteo y el correo SMTP. La carpeta contiene el servidor, la interfaz y la plantilla del correo.
+La versión en Python conserva la misma interfaz. Usa la biblioteca estándar de Python 3.10 o posterior para el servidor y el sorteo. Para enviar, usa Outlook clásico mediante Windows PowerShell. La carpeta contiene el servidor, la interfaz y la plantilla del correo.
 
 ## Probar en Windows 11
 
@@ -12,19 +12,18 @@ Mantén abierta la consola y visita [la aplicación](http://127.0.0.1:8787). Pul
 
 Edita [plantilla-correo.html](plantilla-correo.html) y conserva los marcadores `{{saludo}}`, `{{destinatario}}` y `{{fecha}}` donde deba aparecer el texto personalizado. Vuelve a generar el sorteo para ver los cambios. El asunto está en la constante `SUBJECT` de [sorteo.py](sorteo.py).
 
-## Activar el envío
+## Enviar con Outlook clásico
 
-Abre PowerShell en la carpeta `python-app` y configura los datos de tu proveedor. El servidor de correo debe admitir STARTTLS, normalmente en el puerto 587. Si tu proveedor exige una contraseña de aplicación, introdúcela cuando se te pida.
+Abre Outlook clásico en Windows y comprueba que la cuenta que vas a usar ya está configurada en el perfil activo. Cierra la consola anterior de Amigo Invisible. Abre PowerShell en la carpeta `python-app` y ejecuta:
 
 ```powershell
-$env:SMTP_HOST = 'smtp.tu-proveedor.example'
-$env:SMTP_PORT = '587'
-$env:SMTP_FROM = 'amigoinvisible@tu-dominio.example'
-$env:SMTP_USER = $env:SMTP_FROM
-$env:SMTP_PASSWORD = Read-Host 'Contraseña SMTP' -MaskInput
+$env:OUTLOOK_CUENTA = 'tu-correo@ejemplo.com'
 $env:ENVIAR_CORREOS = '1'
 .\'Abrir Amigo Invisible Python.cmd'
 ```
 
-Genera el sorteo con los datos reales y pulsa **Enviar correos**. El ejemplo ficticio queda bloqueado también con el envío activado. Si falta confirmación de algún correo, consulta el registro de tu proveedor antes de reintentar. El registro de correos aceptados se conserva solo durante ese sorteo, en memoria.
+Usa en `OUTLOOK_CUENTA` la dirección exacta de la cuenta configurada en Outlook. Genera el sorteo con los datos reales y pulsa **Enviar correos**. Si Outlook muestra un aviso de seguridad, revísalo en Outlook.
 
+La aplicación cuenta los mensajes que Outlook aceptó para envío. Puedes comprobar su estado en la Bandeja de salida y Elementos enviados. Si hay correos sin confirmación, revisa esas carpetas antes de reintentar. En el mismo sorteo se omiten los mensajes que Outlook ya aceptó.
+
+El envío está desactivado por defecto. Para volver a probar, reinicia con `$env:ENVIAR_CORREOS = '0'`. El ejemplo ficticio queda bloqueado también con el envío activado.
